@@ -58,10 +58,37 @@ etapa for interrompida.
 - Integração com `fzf-git.sh`
 
 No Termux, o script também atualiza a instalação base, instala ferramentas de
-compilação, Python, Node.js, OpenSSH, editores e utilitários comuns; configura o
-shell padrão pelo mecanismo nativo do Termux; adiciona uma Nerd Font, esquema de
-cores, teclas extras, scrollback, integração do Git com `delta` e acesso ao
-armazenamento compartilhado do Android.
+compilação, Python, Node.js, OpenSSH, `gh`, Neovim, Rclone, editores e utilitários
+comuns; configura o shell padrão pelo mecanismo nativo do Termux; adiciona uma
+Nerd Font, esquema de cores, teclas extras, scrollback, integração do Git com
+`delta` e acesso ao armazenamento compartilhado do Android.
+
+O mesmo script instala versões atuais do Codex CLI e Claude Code adaptadas para
+Android/Termux e abre os fluxos interativos de login do GitHub, ChatGPT/Codex e
+Claude. Ele também configura o Git com a conta autenticada e importa uma versão
+portável do fluxo de trabalho usado pelo autor: `clonrepo`, seletor de
+repositórios com Ctrl+T, `vai`, criação e administração de repositórios,
+pesquisa com FZF, PDF, arquivos compactados, YouTube e helpers do Google Drive.
+
+Reserve pelo menos 2 GB livres e mantenha o aparelho conectado durante a
+instalação. Codex e Claude ainda não distribuem binários oficiais para Android:
+o script usa o build Android do
+[`wallentx/codex-termux`](https://github.com/wallentx/codex-termux) e um
+instalador fixado e verificado do
+[`claude-code-android`](https://github.com/ferrumclaudepilgrim/claude-code-android),
+que baixa o binário oficial da Anthropic, confere o checksum publicado e adapta
+o carregador para o Termux. Esses componentes são workarounds comunitários e
+não suporte oficial dos fornecedores.
+
+Se o canal de pacotes do Termux no aparelho não oferecer `glibc-repo` (como
+ocorre em algumas variantes do app), o script usa automaticamente Claude Code
+`2.1.112`, a última versão JavaScript que executa diretamente no Android, e
+desativa a atualização nativa incompatível. Codex continua sendo instalado pelo
+build Android atual.
+
+Para os helpers de Google Drive, o instalador abre `rclone config`; crie um
+remote chamado exatamente `meuDrive`. O clipboard requer também o app
+Termux:API instalado pela mesma fonte usada para o app Termux.
 
 Como o `thefuck` não é compatível com o Python atual do Termux, essa versão usa
 a correção nativa do Zsh (`setopt correct`) no lugar dele.

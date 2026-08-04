@@ -13,6 +13,8 @@ readonly COLORS_BLOCK_START="# >>> nice_terminal termux colors >>>"
 readonly COLORS_BLOCK_END="# <<< nice_terminal termux colors <<<"
 readonly NERD_FONT_URL="https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.0/patched-fonts/Meslo/L/Regular/MesloLGLNerdFontMono-Regular.ttf"
 readonly NERD_FONT_SHA256="c9a5e789d54edd78e957621c20b4af1da11586651c1203c93614c714342f8451"
+readonly CLAUDE_TERMUX_INSTALL_COMMIT="cf3040241a437356ad1a97b4bb7d1ba3ef3250b2"
+readonly CLAUDE_TERMUX_INSTALL_SHA256="307ee7ef73055fc6a8c6b55cb8c9eadf16ec945ef9207e4f22f5e79f38d1ccaa"
 
 log() {
     printf '\n\033[1;34m==>\033[0m %s\n' "$*"
@@ -83,10 +85,10 @@ replace_managed_block() {
 install_packages() {
     local packages=(
         bash bat binutils clang cmake command-not-found coreutils curl dnsutils
-        eza fd file findutils fzf git git-delta jq less make mandoc manpages
-        nano ncurses-utils nodejs-lts openssh pkg-config procps python ripgrep
-        rsync tealdeer termux-exec termux-tools tmux tree unzip vim wget which
-        zip zoxide zsh
+        eza fd file findutils fzf gh git git-delta imagemagick jq less make
+        mandoc manpages nano ncurses-utils neovim nodejs-lts openssh pkg-config
+        poppler procps python qpdf rclone ripgrep rsync tealdeer termux-api
+        termux-exec termux-tools tmux tree unzip vim wget which zip zoxide zsh
     )
 
     log "Updating the fresh Termux installation"
@@ -96,6 +98,107 @@ install_packages() {
 
     log "Installing shell, development, network, and productivity tools"
     pkg install -y "${packages[@]}"
+}
+
+install_python_tools() {
+    log "Installing portable Python command-line tools"
+    python -m pip install --user --upgrade yt-dlp
+}
+
+install_codex_cli() {
+    local release_json release_tag release_version asset_url asset_digest
+    local archive_file extract_dir binary_path actual_digest
+
+    [ "$(uname -m)" = "aarch64" ] || die "The native Termux Codex build currently requires aarch64."
+
+    log "Installing the current Codex CLI build for native Termux"
+    release_json="$(curl --retry 3 -fsSL \
+        -H 'Accept: application/vnd.github+json' \
+        -H 'User-Agent: nice-terminal-termux' \
+        https://api.github.com/repos/wallentx/codex-termux/releases/latest)"
+    release_tag="$(printf '%s' "${release_json}" | jq -r '.tag_name')"
+    release_version="${release_tag#rust-v}"
+    release_version="${release_version%-termux}"
+    asset_url="$(printf '%s' "${release_json}" | jq -r '.assets[] | select(.name == "codex-aarch64-linux-android.tar.gz") | .browser_download_url')"
+    asset_digest="$(printf '%s' "${release_json}" | jq -r '.assets[] | select(.name == "codex-aarch64-linux-android.tar.gz") | .digest')"
+
+    [[ "${release_tag}" =~ ^rust-v[0-9]+\.[0-9]+\.[0-9]+-termux$ ]] \
+        || die "The Codex Termux release has an unexpected tag: ${release_tag}"
+    [[ "${asset_url}" == https://github.com/wallentx/codex-termux/releases/download/* ]] \
+        || die "The Codex Termux release has an unexpected download URL."
+    [[ "${asset_digest}" =~ ^sha256:[0-9a-f]{64}$ ]] \
+        || die "The Codex Termux release does not provide a SHA-256 digest."
+
+    if command -v codex >/dev/null 2>&1 \
+        && codex --version 2>/dev/null | grep -Fq "${release_version}"; then
+        printf 'Codex %s is already installed.\n' "${release_version}"
+        return
+    fi
+
+    archive_file="$(mktemp "${PREFIX}/tmp/codex-termux.XXXXXX.tar.gz")"
+    extract_dir="$(mktemp -d "${PREFIX}/tmp/codex-termux.XXXXXX")"
+    printf 'Downloading Codex %s (the Android binary is large)...\n' "${release_version}"
+    if ! curl --retry 3 -fL "${asset_url}" -o "${archive_file}"; then
+        rm -f "${archive_file}"
+        rm -rf "${extract_dir}"
+        die "Could not download Codex for Termux."
+    fi
+
+    actual_digest="$(sha256sum "${archive_file}" | cut -d' ' -f1)"
+    if [ "sha256:${actual_digest}" != "${asset_digest}" ]; then
+        rm -f "${archive_file}"
+        rm -rf "${extract_dir}"
+        die "The Codex Termux archive failed its GitHub SHA-256 verification."
+    fi
+
+    tar -xzf "${archive_file}" -C "${extract_dir}"
+    binary_path="$(find "${extract_dir}" -type f -name 'codex-aarch64-linux-android' -print -quit)"
+    [ -n "${binary_path}" ] || die "The Codex Termux archive did not contain the expected binary."
+
+    if [ -L "${PREFIX}/bin/codex" ]; then
+        mv "${PREFIX}/bin/codex" "${STATE_DIR}/codex.previous-link"
+    fi
+    install -m 755 "${binary_path}" "${PREFIX}/bin/codex"
+    printf '%s\n' "${release_tag}" > "${STATE_DIR}/codex-termux-version"
+    rm -f "${archive_file}"
+    rm -rf "${extract_dir}"
+    codex --version
+}
+
+install_claude_cli() {
+    local installer_url installer_file
+
+    [ "$(uname -m)" = "aarch64" ] || die "The native Termux Claude build currently requires aarch64."
+
+    if command -v claude >/dev/null 2>&1 && claude --version >/dev/null 2>&1; then
+        log "Updating the existing Claude CLI Termux wrapper"
+    else
+        log "Installing the current Claude CLI for native Termux"
+    fi
+
+    if ! apt-cache show glibc-repo >/dev/null 2>&1; then
+        warn "This Termux package channel does not provide glibc-runner."
+        warn "Installing Claude Code 2.1.112, the last JavaScript release that runs directly on Android."
+        npm install -g --omit=optional @anthropic-ai/claude-code@2.1.112
+        touch "${STATE_DIR}/claude-js-pinned"
+        claude --version
+        return
+    fi
+
+    installer_url="https://raw.githubusercontent.com/ferrumclaudepilgrim/claude-code-android/${CLAUDE_TERMUX_INSTALL_COMMIT}/install.sh"
+    installer_file="$(mktemp "${PREFIX}/tmp/claude-termux.XXXXXX.sh")"
+    curl --retry 3 -fsSL "${installer_url}" -o "${installer_file}"
+
+    if ! printf '%s  %s\n' "${CLAUDE_TERMUX_INSTALL_SHA256}" "${installer_file}" \
+        | sha256sum -c - >/dev/null; then
+        rm -f "${installer_file}"
+        die "The pinned Claude Termux installer failed its checksum verification."
+    fi
+
+    # The base setup is already current and already has the recommended tools.
+    printf 'n\nn\ny\n' | bash "${installer_file}"
+    rm -f "${installer_file}"
+    claude --version
 }
 
 install_or_update_repo() {
@@ -181,6 +284,13 @@ export EDITOR='vim'
 export VISUAL='vim'
 export PAGER='less'
 export LESS='-R --mouse'
+export BROWSER='termux-open-url'
+export PATH="$HOME/.local/bin:$PATH"
+export PYTHONIOENCODING='utf-8'
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000
+if [[ -f "$HOME/.config/nice_terminal/claude-js-pinned" ]]; then
+  export DISABLE_AUTOUPDATER=1
+fi
 export FZF_DEFAULT_COMMAND='fd --hidden --strip-cwd-prefix --exclude .git'
 export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
 export FZF_ALT_C_COMMAND='fd --type=d --hidden --strip-cwd-prefix --exclude .git'
@@ -217,6 +327,243 @@ setopt hist_ignore_space hist_reduce_blanks hist_verify correct
 bindkey '^[[A' history-search-backward
 bindkey '^[[B' history-search-forward
 KEYTIMEOUT=50
+
+# Portable workflow adapted from Sagan's workstation ~/.zshrc.
+alias clonar='git clone'
+alias recarregar='source ~/.zshrc'
+alias ver='vim ~/.zshrc'
+alias cnvim='nvim ~/.config/nvim/init.lua'
+alias python='python3'
+alias listarPastas='print -rl -- *(N/)'
+alias listarRepos='gh repo list --limit 1000'
+alias gp='git pull'
+alias untar='tar -xzvf'
+alias baixarYt='yt-dlp -f "bv*+ba/b" -o "%(title)s.%(ext)s"'
+
+clonrepo() {
+  emulate -L zsh
+  local target="$1"
+  shift 2>/dev/null || true
+
+  if [[ -z "$target" ]]; then
+    echo 'Uso: clonrepo <repositorio|owner/repositorio> [argumentos do gh repo clone]' >&2
+    return 1
+  fi
+
+  if [[ "$target" != */* ]]; then
+    local owner
+    owner="$(gh api user --jq .login 2>/dev/null)" || owner='SaganGromov'
+    target="${owner}/${target}"
+  fi
+
+  gh repo clone "$target" "$@"
+}
+
+clonrepo_widget() {
+  if [[ $BUFFER == clonrepo* ]]; then
+    local repo_selected
+    repo_selected="$(gh repo list --limit 1000 --json nameWithOwner --jq '.[].nameWithOwner' \
+      | fzf --prompt='Select repo> ')"
+    if [[ -n $repo_selected ]]; then
+      BUFFER="clonrepo $repo_selected"
+      CURSOR=${#BUFFER}
+    fi
+    zle redisplay
+  else
+    zle fzf-file-widget
+  fi
+}
+zle -N clonrepo_widget
+bindkey '^T' clonrepo_widget
+
+encontrar() {
+  case "$1" in
+    -a) shift; find . -iname "$*" ;;
+    -p) shift; find . -type d -iname "$*" ;;
+    *) echo 'Uso: encontrar -a|-p <padrao>' >&2; return 1 ;;
+  esac
+}
+
+encontrar_fuzzy() {
+  case "$1" in
+    -a) shift; fd --hidden --exclude .git . | fzf --query="$*" ;;
+    -p) shift; fd --type d --hidden --exclude .git . | fzf --query="$*" ;;
+    *) echo 'Uso: encontrar_fuzzy -a|-p <consulta>' >&2; return 1 ;;
+  esac
+}
+
+xtar() {
+  if (( $# < 1 || $# > 2 )); then
+    echo 'Uso: xtar <arquivo.tar.gz> [diretorio_destino]' >&2
+    return 1
+  fi
+  local archive="$1"
+  local target_dir="${2:-${archive:t:r:r}}"
+  [[ -f "$archive" ]] || { echo "Arquivo nao encontrado: $archive" >&2; return 1; }
+  mkdir -p "$target_dir" && tar -xzf "$archive" -C "$target_dir"
+}
+
+senha() {
+  local value
+  value="$(LC_ALL=C tr -dc 'A-Za-z0-9!@#%+=_-' </dev/urandom | head -c 24)"
+  if command -v termux-clipboard-set >/dev/null 2>&1; then
+    printf '%s' "$value" | termux-clipboard-set
+    echo 'Senha copiada para a area de transferencia.'
+  else
+    printf '%s\n' "$value"
+  fi
+}
+
+hora() {
+  [[ -n "$1" ]] || { echo 'Uso: hora <unix_timestamp>' >&2; return 1; }
+  TZ=America/Sao_Paulo date -d "@$1" '+%A, %d de %B de %Y, %H:%M:%S %Z'
+}
+
+cc() {
+  printf '%.2f\n' $(( $* ))
+}
+
+_aiGen() {
+  emulate -L zsh
+  local backend="$1" prompt="$2" content="$3" msg
+  case "$backend" in
+    codex)
+      msg="$(printf '%s\n' "$content" | codex exec --ephemeral --sandbox read-only \
+        --skip-git-repo-check "$prompt")" || return 1
+      ;;
+    claude)
+      msg="$(printf '%s\n' "$content" | claude --bare -p \
+        --append-system-prompt "$prompt")" || return 1
+      ;;
+    *) echo "Backend desconhecido: $backend" >&2; return 2 ;;
+  esac
+  msg="${msg#\`\`\`*$'\n'}"
+  msg="${msg%\`\`\`}"
+  printf '%s\n' "$msg"
+}
+
+vai() {
+  emulate -L zsh
+  local backend='codex'
+  local -a words=()
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --codex) backend='codex' ;;
+      --claude) backend='claude' ;;
+      *) words+=("$arg") ;;
+    esac
+  done
+
+  git add . || return 1
+  if git diff --cached --quiet; then
+    echo 'vai: nada para commitar.' >&2
+    return 1
+  fi
+
+  if (( ${#words[@]} )); then
+    git commit -m "${words[*]}" && git push
+    return $?
+  fi
+
+  local prompt='Generate one terse git commit message from the supplied staged diff. Output only the message. Use an appropriate Conventional Commits prefix, imperative mood, lowercase subject, at most 72 characters, and Brazilian Portuguese unless the diff is overwhelmingly English.'
+  local message
+  message="$(_aiGen "$backend" "$prompt" "$(git diff --cached)")" || return 1
+  [[ -n "$message" ]] || { echo 'vai: o backend retornou vazio.' >&2; return 1; }
+  echo "Commit: $message"
+  git commit -m "$message" && git push
+}
+
+criarRepo() {
+  emulate -L zsh
+  local visibility="$1" name="${2:-${PWD:t}}" path="${3:-.}"
+  local flag
+  case "$visibility" in
+    publico|public|--public) flag='--public' ;;
+    privado|private|--private) flag='--private' ;;
+    *) echo 'Uso: criarRepo publico|privado [nome] [diretorio]' >&2; return 1 ;;
+  esac
+  cd "$path" || return 1
+  git init
+  gh repo create "$name" "$flag" --source=. --remote=origin || return 1
+  if [[ ! -e README.md && ! -e readme.md ]]; then
+    printf '# %s\n' "$name" > README.md
+  fi
+  git add .
+  git commit -m 'chore: commit inicial' || return 1
+  git branch -M main
+  git push -u origin main
+}
+
+criarRepoAqui() {
+  criarRepo "$1" "${PWD:t}" .
+}
+
+repos() {
+  emulate -L zsh
+  local selected
+  selected="$(gh repo list --limit 1000 --json nameWithOwner,description \
+    --template '{{range .}}{{.nameWithOwner}}\t{{.description}}{{"\n"}}{{end}}' \
+    | fzf --with-nth=1,2 | cut -f1)"
+  [[ -n "$selected" ]] && clonrepo "$selected"
+}
+
+mudarVisibilidade() {
+  local visibility="$1" repo
+  repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || return 1
+  case "$visibility" in
+    publico|public) gh repo edit "$repo" --visibility public --accept-visibility-change-consequences ;;
+    privado|private) gh repo edit "$repo" --visibility private --accept-visibility-change-consequences ;;
+    *) echo 'Uso: mudarVisibilidade publico|privado' >&2; return 1 ;;
+  esac
+}
+
+deletarRepoAtual() {
+  local repo confirmation
+  repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || return 1
+  printf 'Digite exatamente "%s" para apagar permanentemente o repositorio: ' "$repo"
+  read -r confirmation
+  [[ "$confirmation" == "$repo" ]] || { echo 'Abortado.'; return 1; }
+  gh repo delete "$repo" --yes
+}
+
+tirarPaginas() {
+  [[ $# -eq 3 ]] || { echo 'Uso: tirarPaginas entrada.pdf primeira-pagina ultima-pagina' >&2; return 1; }
+  qpdf "$1" --pages . "$2-$3" -- "${1:r}_paginas_${2}-${3}.pdf"
+}
+
+extractPages() {
+  tirarPaginas "$@"
+}
+
+listarDrive() {
+  rclone lsd meuDrive:
+}
+
+copiarDrive() {
+  [[ -n "$1" ]] || { echo 'Uso: copiarDrive <caminho>' >&2; return 1; }
+  local source="${1%/}"
+  local name="${source:t}"
+  if [[ -d "$source" ]]; then
+    rclone sync "$source" "meuDrive:$name" --progress --create-empty-src-dirs
+  elif [[ -f "$source" ]]; then
+    rclone copyto "$source" "meuDrive:$name" --progress
+  else
+    echo "Caminho nao encontrado: $source" >&2
+    return 1
+  fi
+}
+
+abrirDrive() {
+  termux-open-url 'https://drive.google.com/drive/my-drive'
+}
+
+clonarDrive() {
+  [[ -n "$1" ]] || { echo 'Uso: clonarDrive <folder-id> [destino]' >&2; return 1; }
+  local id="${1:t}" destination="${2:-GoogleDrive_${1[1,12]}}"
+  mkdir -p "$destination" || return 1
+  rclone copy --drive-root-folder-id "$id" --create-empty-src-dirs --progress meuDrive: "$destination"
+}
 
 if [[ -r "$HOME/fzf-git.sh/fzf-git.sh" ]]; then
   source "$HOME/fzf-git.sh/fzf-git.sh"
@@ -336,6 +683,50 @@ configure_storage() {
     termux-setup-storage || warn "Storage access was not granted; run termux-setup-storage later if needed."
 }
 
+authenticate_accounts() {
+    local github_login github_id
+
+    if [ ! -r /dev/tty ]; then
+        warn "No interactive terminal is available. Run 'gh auth login', 'codex login --device-auth', and 'claude auth login' later."
+        return
+    fi
+
+    export BROWSER=termux-open-url
+
+    log "Authenticating GitHub CLI"
+    if ! gh auth status --hostname github.com >/dev/null 2>&1; then
+        gh auth login --hostname github.com --git-protocol https --web \
+            --scopes 'repo,read:org,gist,workflow,delete_repo' < /dev/tty
+    fi
+    gh auth setup-git
+
+    github_login="$(gh api user --jq .login)"
+    github_id="$(gh api user --jq .id)"
+    if ! git config --global user.name >/dev/null 2>&1; then
+        git config --global user.name "${github_login}"
+    fi
+    if ! git config --global user.email >/dev/null 2>&1; then
+        git config --global user.email "${github_id}+${github_login}@users.noreply.github.com"
+    fi
+    git config --global init.defaultBranch main
+
+    log "Authenticating Codex with ChatGPT"
+    if ! codex login status >/dev/null 2>&1; then
+        codex login --device-auth < /dev/tty || warn "Codex login was not completed; rerun 'codex login --device-auth' later."
+    fi
+
+    log "Authenticating Claude CLI"
+    if ! claude auth status >/dev/null 2>&1; then
+        claude auth login < /dev/tty || warn "Claude login was not completed; rerun 'claude auth login' later."
+    fi
+
+    if ! rclone listremotes 2>/dev/null | grep -Fxq 'meuDrive:'; then
+        log "Configuring the meuDrive rclone remote used by the imported Zsh helpers"
+        printf 'In rclone, choose a new remote, name it meuDrive, and select Google Drive.\n'
+        rclone config < /dev/tty || warn "Rclone was not configured; run 'rclone config' later to enable the Drive helpers."
+    fi
+}
+
 warm_caches() {
     log "Updating command-line help caches"
     tldr --update || warn "The tldr cache could not be updated; it will download on first use."
@@ -371,12 +762,16 @@ revert_changes() {
 install_everything() {
     ensure_termux
     install_packages
+    install_python_tools
     install_shell_framework
     configure_zsh
     configure_git
     configure_termux_ui
     configure_default_shell
     configure_storage
+    install_codex_cli
+    install_claude_cli
+    authenticate_accounts
     warm_caches
 
     printf '\n\033[1;32mTermux is fully configured.\033[0m\n'
