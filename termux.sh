@@ -107,7 +107,9 @@ install_python_tools() {
 
 install_codex_cli() {
     local release_json release_tag release_version asset_url asset_digest
-    local archive_file extract_dir binary_path actual_digest
+    local archive_file='' extract_dir='' codex_binary='' code_mode_host_binary=''
+    local actual_digest candidate archive_entry archive_listing
+    local found_codex=0 found_code_mode_host=0
 
     [ "$(uname -m)" = "aarch64" ] || die "The native Termux Codex build currently requires aarch64."
 
@@ -130,38 +132,88 @@ install_codex_cli() {
         || die "The Codex Termux release does not provide a SHA-256 digest."
 
     if command -v codex >/dev/null 2>&1 \
+        && [ -x "${PREFIX}/bin/codex-code-mode-host" ] \
         && codex --version 2>/dev/null | grep -Fq "${release_version}"; then
         printf 'Codex %s is already installed.\n' "${release_version}"
         return
     fi
 
-    archive_file="$(mktemp "${PREFIX}/tmp/codex-termux.XXXXXX.tar.gz")"
-    extract_dir="$(mktemp -d "${PREFIX}/tmp/codex-termux.XXXXXX")"
-    printf 'Downloading Codex %s (the Android binary is large)...\n' "${release_version}"
-    if ! curl --retry 3 -fL "${asset_url}" -o "${archive_file}"; then
-        rm -f "${archive_file}"
-        rm -rf "${extract_dir}"
-        die "Could not download Codex for Termux."
+    # A failed prior run may already have extracted the large, verified release.
+    while IFS= read -r candidate; do
+        if [ -f "${candidate}/codex" ] \
+            && [ -f "${candidate}/codex-code-mode-host" ] \
+            && readelf -h "${candidate}/codex" 2>/dev/null | grep -Eq 'Machine:.*AArch64' \
+            && readelf -h "${candidate}/codex-code-mode-host" 2>/dev/null | grep -Eq 'Machine:.*AArch64'; then
+            extract_dir="${candidate}"
+            printf 'Reusing the Codex files extracted by the previous run.\n'
+            break
+        fi
+    done < <(find "${PREFIX}/tmp" -mindepth 1 -maxdepth 1 -type d -name 'codex-termux.*' -print)
+
+    if [ -z "${extract_dir}" ]; then
+        # Reuse a prior download only when it still matches GitHub's checksum metadata.
+        while IFS= read -r candidate; do
+            actual_digest="$(sha256sum "${candidate}" | cut -d' ' -f1)"
+            if [ "sha256:${actual_digest}" = "${asset_digest}" ]; then
+                archive_file="${candidate}"
+                printf 'Reusing the verified Codex archive downloaded by the previous run.\n'
+                break
+            fi
+        done < <(find "${PREFIX}/tmp" -mindepth 1 -maxdepth 1 -type f -name 'codex-termux.*.tar.gz' -print)
+
+        if [ -z "${archive_file}" ]; then
+            archive_file="$(mktemp "${PREFIX}/tmp/codex-termux.XXXXXX.tar.gz")"
+            printf 'Downloading Codex %s (the Android binary is large)...\n' "${release_version}"
+            if ! curl --retry 3 -fL "${asset_url}" -o "${archive_file}"; then
+                rm -f "${archive_file}"
+                die "Could not download Codex for Termux."
+            fi
+
+            actual_digest="$(sha256sum "${archive_file}" | cut -d' ' -f1)"
+            if [ "sha256:${actual_digest}" != "${asset_digest}" ]; then
+                rm -f "${archive_file}"
+                die "The Codex Termux archive failed its GitHub SHA-256 verification."
+            fi
+        fi
+
+        # Accept only the two executables published in this release. This also
+        # rejects absolute paths and path traversal before tar writes anything.
+        archive_listing="$(tar -tzf "${archive_file}")"
+        while IFS= read -r archive_entry; do
+            case "${archive_entry}" in
+                codex) found_codex=1 ;;
+                codex-code-mode-host) found_code_mode_host=1 ;;
+                *) die "The Codex Termux archive contains an unexpected path: ${archive_entry}" ;;
+            esac
+        done <<< "${archive_listing}"
+        [ "${found_codex}" -eq 1 ] || die "The Codex Termux archive does not contain codex."
+        [ "${found_code_mode_host}" -eq 1 ] \
+            || die "The Codex Termux archive does not contain codex-code-mode-host."
+
+        extract_dir="$(mktemp -d "${PREFIX}/tmp/codex-termux.XXXXXX")"
+        tar -xzf "${archive_file}" -C "${extract_dir}"
     fi
 
-    actual_digest="$(sha256sum "${archive_file}" | cut -d' ' -f1)"
-    if [ "sha256:${actual_digest}" != "${asset_digest}" ]; then
-        rm -f "${archive_file}"
-        rm -rf "${extract_dir}"
-        die "The Codex Termux archive failed its GitHub SHA-256 verification."
-    fi
-
-    tar -xzf "${archive_file}" -C "${extract_dir}"
-    binary_path="$(find "${extract_dir}" -type f -name 'codex-aarch64-linux-android' -print -quit)"
-    [ -n "${binary_path}" ] || die "The Codex Termux archive did not contain the expected binary."
+    codex_binary="${extract_dir}/codex"
+    code_mode_host_binary="${extract_dir}/codex-code-mode-host"
+    readelf -h "${codex_binary}" 2>/dev/null | grep -Eq 'Machine:.*AArch64' \
+        || die "The Codex executable is not an AArch64 ELF binary."
+    readelf -h "${code_mode_host_binary}" 2>/dev/null | grep -Eq 'Machine:.*AArch64' \
+        || die "The Codex code-mode host is not an AArch64 ELF binary."
 
     if [ -L "${PREFIX}/bin/codex" ]; then
         mv "${PREFIX}/bin/codex" "${STATE_DIR}/codex.previous-link"
     fi
-    install -m 755 "${binary_path}" "${PREFIX}/bin/codex"
+    if [ -L "${PREFIX}/bin/codex-code-mode-host" ]; then
+        mv "${PREFIX}/bin/codex-code-mode-host" "${STATE_DIR}/codex-code-mode-host.previous-link"
+    fi
+    # These binaries are very large. Rename them within Termux's filesystem so
+    # recovery from the earlier failed run does not temporarily need ~1.6 GB more.
+    chmod 755 "${codex_binary}" "${code_mode_host_binary}"
+    mv -f "${codex_binary}" "${PREFIX}/bin/codex"
+    mv -f "${code_mode_host_binary}" "${PREFIX}/bin/codex-code-mode-host"
     printf '%s\n' "${release_tag}" > "${STATE_DIR}/codex-termux-version"
-    rm -f "${archive_file}"
-    rm -rf "${extract_dir}"
+    find "${PREFIX}/tmp" -mindepth 1 -maxdepth 1 -name 'codex-termux.*' -exec rm -rf -- {} +
     codex --version
 }
 
