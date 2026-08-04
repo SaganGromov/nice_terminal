@@ -45,6 +45,23 @@ Aceite a solicitação de acesso ao armazenamento do Android quando ela aparecer
 O script pode ser executado novamente com segurança se uma conexão cair ou uma
 etapa for interrompida.
 
+### SSH no Termux pela Tailscale
+
+Para configurar ou reparar apenas o servidor SSH do Termux, use
+`termux-ssh.sh`. Ele instala OpenSSH e `termux-services`, configura a porta 8022,
+solicita uma senha quando necessário, ativa o serviço persistente e instala um
+hook para o app Termux:Boot. Um endereço Tailscale pode ser passado ao script
+para que ele imprima os comandos exatos de conexão:
+
+```bash
+curl --retry 3 -fsSL https://raw.githubusercontent.com/SaganGromov/nice_terminal/master/termux-ssh.sh | bash -s -- 100.109.228.120
+```
+
+Do WSL, a conexão correspondente usa explicitamente a porta não privilegiada do
+Termux: `ssh -p 8022 u0_a363@100.109.228.120`. Para iniciar o serviço logo após
+reiniciar o Android, instale o Termux:Boot pela mesma fonte do Termux e abra o
+app uma vez.
+
 ## O que é configurado
 
 - Instalação do Zsh e Oh My Zsh
