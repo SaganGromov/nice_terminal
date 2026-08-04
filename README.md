@@ -7,6 +7,7 @@ Scripts para configurar um terminal mais produtivo e visualmente agradável em L
 - Arch Linux: `arch.sh`
 - openSUSE: `opensuse.sh`
 - Distribuições baseadas em `apt` com Homebrew Linux: `setup.sh`
+- Termux em Android (instalação nova): `termux.sh`
 
 ## Uso
 
@@ -31,6 +32,19 @@ chmod +x opensuse.sh
 ./opensuse.sh
 ```
 
+Para uma instalação completamente nova do Termux, instale o app pelo
+[F-Droid](https://f-droid.org/packages/com.termux/) ou pelos
+[releases oficiais no GitHub](https://github.com/termux/termux-app/releases),
+abra o Termux e execute:
+
+```bash
+pkg update -y && pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/SaganGromov/nice_terminal/master/termux.sh | bash
+```
+
+Aceite a solicitação de acesso ao armazenamento do Android quando ela aparecer.
+O script pode ser executado novamente com segurança se uma conexão cair ou uma
+etapa for interrompida.
+
 ## O que é configurado
 
 - Instalação do Zsh e Oh My Zsh
@@ -43,6 +57,15 @@ chmod +x opensuse.sh
 - Integração com `thefuck`
 - Integração com `fzf-git.sh`
 
+No Termux, o script também atualiza a instalação base, instala ferramentas de
+compilação, Python, Node.js, OpenSSH, editores e utilitários comuns; configura o
+shell padrão pelo mecanismo nativo do Termux; adiciona uma Nerd Font, esquema de
+cores, teclas extras, scrollback, integração do Git com `delta` e acesso ao
+armazenamento compartilhado do Android.
+
+Como o `thefuck` não é compatível com o Python atual do Termux, essa versão usa
+a correção nativa do Zsh (`setopt correct`) no lugar dele.
+
 ## Reverter alterações
 
 Cada script aceita o argumento `revert` para remover parte das configurações instaladas:
@@ -51,3 +74,9 @@ Cada script aceita o argumento `revert` para remover parte das configurações i
 ./setup.sh revert
 ./arch.sh revert
 ./opensuse.sh revert
+./termux.sh revert
+```
+
+O `revert` do Termux remove apenas as configurações gerenciadas pelo script e
+mantém os pacotes e repositórios baixados para evitar apagar ferramentas ou
+alterações do usuário.
